@@ -4,6 +4,7 @@ Operation = Install
 Operation = Upgrade
 Target = fedora-shim-grub
 Target = linux-fedora
+Target = linux-fedora-rc
 
 # Arch-grub entfernt: /etc/default/grub aus der .pacsave zurückholen
 [Trigger]

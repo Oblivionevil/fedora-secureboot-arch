@@ -1,0 +1,103 @@
+# Maintainer: Oblivionevil <34569567+Oblivionevil@users.noreply.github.com>
+#
+# Der unveränderte, von Fedora für Secure Boot signierte Rawhide-Kernel
+# (Release Candidates / Mainline) samt Modulen – parallel zu linux-fedora.
+# Die exakte Version kommt aus dem Branch "versions-kernel-rc" (GitHub-Bot), die
+# RPMs werden gegen den hier hinterlegten Rawhide-Schlüssel geprüft.
+# Kernel und Module dürfen NICHT verändert oder gestrippt werden, sonst sind
+# die Signaturen ungültig.
+
+pkgname=linux-fedora-rc
+pkgver=7.4.0.0.rc4.261125.35
+pkgrel=1
+pkgdesc='Fedora Rawhide (RC) kernel and modules, Secure Boot signed by Fedora (EAC Linux v2)'
+arch=(x86_64)
+url='https://src.fedoraproject.org/rpms/kernel'
+license=(GPL-2.0-only)
+depends=(coreutils kmod initramfs)
+makedepends=(git curl rpm-tools sbsigntools)
+optdepends=('fedora-shim-grub: Fedora shim + GRUB für den Secure-Boot-Start (RC-Eintrag im Menü)'
+            'linux-fedora: stabiler Fedora-Kernel als Rückfallebene'
+            'linux-firmware: Firmware für Grafik, WLAN usw.')
+conflicts=(linux linux-lts linux-zen linux-hardened linux-rt linux-rt-lts)
+# Wie Arch-linux, soweit die Module im Fedora-Kernel stecken (geprüft in package())
+provides=(NTSYNC-MODULE VIRTUALBOX-GUEST-MODULES WIREGUARD-MODULE)
+backup=(etc/mkinitcpio.d/linux-fedora-rc.preset)
+options=(!strip !debug !lto)
+
+_repo=${FEDORA_SB_REPO:-https://github.com/Oblivionevil/fedora-secureboot-arch.git}
+_mirror=${FEDORA_MIRROR:-https://dl.fedoraproject.org/pub/fedora/linux}
+
+source=("versions::git+${_repo}#branch=versions-kernel-rc"
+        RPM-GPG-KEY-fedora-46-primary
+        linux-fedora-rc.preset)
+sha256sums=('SKIP'
+            'e71d442d3c8fc482a4780e32409742aa76fe93399224712ec62a7116f8263a1e'
+            '4d280caa1be7f001b6ae8e68f2f2355c15f01c93d2ad0e6b1a889720cbee0c25')
+
+_load() {
+  # shellcheck disable=SC1091
+  source "$srcdir/versions/kernel-rc.env"
+  _kver=$KERNEL_VERSION-$KERNEL_RELEASE.x86_64
+}
+
+pkgver() {
+  _load
+  # 7.4.0 + 0.rc4.261125g4dce97c6c265.35.fc46 -> 7.4.0.0.rc4.261125.35
+  # (Git-Hash entfernt, damit vercmp nur nach rc, Datum und Build-Zähler sortiert)
+  local rel=${KERNEL_RELEASE%.fc*}
+  rel=$(sed -E 's/(^|\.)([0-9]{6,8})g(it)?[0-9a-f]+(\.|$)/\1\2\4/' <<<"$rel")
+  printf '%s.%s' "$KERNEL_VERSION" "${rel//[^0-9A-Za-z._]/_}"
+}
+
+prepare() {
+  _load
+  local key=$srcdir/RPM-GPG-KEY-fedora-$FEDORA_RELEASE-primary p f
+  [[ -f $key ]] || { echo "Kein Schlüssel für Fedora $FEDORA_RELEASE (Rawhide) hinterlegt" >&2; return 1; }
+
+  rm -rf rpmdb rpms root
+  mkdir -p rpmdb rpms root
+  rpmkeys --dbpath "$srcdir/rpmdb" --import "$key"
+
+  for p in core modules-core modules modules-extra; do
+    f=kernel-$p-$KERNEL_VERSION-$KERNEL_RELEASE.x86_64.rpm
+    curl -fL --retry 3 -o "rpms/$f" "$_mirror/$KERNEL_PATH/$f"
+    rpmkeys --dbpath "$srcdir/rpmdb" --define '_pkgverify_level all' -K "rpms/$f" \
+      || { echo "Signaturprüfung fehlgeschlagen: $f" >&2; return 1; }
+    bsdtar -xf "rpms/$f" -C root
+  done
+
+  # Rawhide-Builds sollten wie die stabilen für Secure Boot signiert sein –
+  # ohne diese Signatur würde shim den Kernel abweisen.
+  sbverify --list "root/lib/modules/$_kver/vmlinuz" | grep -q 'Fedora Secure Boot Signer' \
+    || { echo "vmlinuz ist nicht vom Fedora Secure Boot Signer signiert" >&2; return 1; }
+}
+
+package() {
+  _load
+  local modules=$pkgdir/usr/lib/modules/$_kver
+
+  install -dm755 "$pkgdir/usr/lib"
+  cp -a --no-preserve=ownership "$srcdir/root/lib/modules" "$pkgdir/usr/lib/"
+
+  # Fedora-spezifische Verweise auf nicht vorhandene Header/DKMS-Pfade
+  rm -f "$modules/build" "$modules/source" "$modules/.vmlinuz.hmac"
+  rm -rf "$modules/systemtap" "$modules/updates" "$modules/weak-updates"
+
+  # Module hinter den provides – fehlt eins, müssen die provides angepasst werden
+  local m
+  for m in ntsync vboxguest vboxsf wireguard; do
+    [[ -n $(find "$modules/kernel" -name "$m.ko*" -print -quit) ]] \
+      || { echo "Modul $m fehlt im Fedora-Kernel – provides anpassen" >&2; return 1; }
+  done
+
+  # mkinitcpio kopiert vmlinuz damit nach /boot/vmlinuz-linux-fedora-rc und
+  # baut /boot/initramfs-linux-fedora-rc.img
+  echo "$pkgname" >"$modules/pkgbase"
+  install -Dm644 "$srcdir/linux-fedora-rc.preset" "$pkgdir/etc/mkinitcpio.d/linux-fedora-rc.preset"
+
+  install -Dm644 "$srcdir/root/usr/share/doc/kernel-keys/$_kver/kernel-signing-ca.cer" \
+    "$pkgdir/usr/share/doc/$pkgname/kernel-signing-ca.cer"
+  install -Dm644 "$srcdir"/root/usr/share/licenses/kernel-core/COPYING-* \
+    "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}

@@ -1,0 +1,11 @@
+# mkinitcpio preset file for the 'linux-fedora-rc' package
+#
+# --nopost: Post-Hooks (z.B. der von sbctl) dürfen den von Fedora signierten
+# Kernel nicht verändern oder neu signieren.
+
+ALL_kver="/boot/vmlinuz-linux-fedora-rc"
+
+PRESETS=('default')
+
+default_image="/boot/initramfs-linux-fedora-rc.img"
+default_options="--nopost"

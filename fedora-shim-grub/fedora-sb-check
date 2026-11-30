@@ -112,13 +112,13 @@ seen=" "
 for d in /usr/lib/modules/*/; do
   [[ -f ${d}vmlinuz ]] || continue
   pb=$(cat "${d}pkgbase" 2>/dev/null || echo "?")
-  [[ $pb == linux-fedora ]] && continue
+  [[ $pb == linux-fedora || $pb == linux-fedora-rc ]] && continue
   seen+="$pb "
   fail "weiterer Kernel installiert: $pb (${d%/})  -> sudo pacman -Rns $pb"
 done
 for img in /boot/vmlinuz-*; do
   name=${img#/boot/vmlinuz-}
-  [[ $name == linux-fedora || $seen == *" $name "* ]] && continue
+  [[ $name == linux-fedora || $name == linux-fedora-rc || $seen == *" $name "* ]] && continue
   fail "übrig gebliebener Kernel: $img  -> löschen"
 done
 if command -v pacman >/dev/null; then

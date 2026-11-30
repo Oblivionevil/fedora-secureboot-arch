@@ -10,6 +10,7 @@ UEFI (Werks-Schlüssel) → shimx64.efi (Microsoft UEFI CA) → grubx64.efi (Fed
 | Paket | Inhalt |
 |---|---|
 | `linux-fedora` | Fedora-Kernel + alle Module (`kernel-core`, `-modules-core`, `-modules`, `-modules-extra`), byte-identisch |
+| `linux-fedora-rc` | optional: Fedora-Rawhide-Kernel (Release Candidates/Mainline) + Module, byte-identisch, parallel zu `linux-fedora` installierbar |
 | `fedora-shim-grub` | Fedora `shimx64.efi`, `mmx64.efi`, `grubx64.efi` + `fedora-sb-sync`, `fedora-sb-check`, pacman-Hooks |
 
 Alle RPMs werden beim Bauen gegen die hier hinterlegten Fedora-Schlüssel geprüft
@@ -19,6 +20,7 @@ Alle RPMs werden beim Bauen gegen die hier hinterlegten Fedora-Schlüssel geprü
 |---|---|
 | Fedora 44 | `36F6 12DC F27F 7D1A 48A8 35E4 DBFC F71C 6D9F 90A6` |
 | Fedora 45 | `4F50 A611 4CD5 C697 6A7F 1179 655A 4B02 F577 861E` |
+| Rawhide (Fedora 46), nur `linux-fedora-rc` – `keys/rawhide/` | `D924 B10D 3E81 0DAB DD8B 56B5 96E7 E914 9121 1FCE` |
 
 ## Updates
 
@@ -29,6 +31,10 @@ Alle RPMs werden beim Bauen gegen die hier hinterlegten Fedora-Schlüssel geprü
   Die Rezepte selbst bleiben dabei unverändert.
 * Ein neues Fedora-Release wird erst verwendet, wenn sein Schlüssel in `keys/` und in den
   Paketordnern liegt.
+* Dieselbe Action schreibt den neuesten **Rawhide**-Kernel (`development/rawhide`) als
+  `kernel-rc.env` auf den Branch `versions-kernel-rc`. Wechselt Rawhide auf das nächste Release
+  (`.fcNN`), bleibt der Branch stehen, bis dessen Schlüssel in `keys/rawhide/` und in
+  `linux-fedora-rc/` liegt. Fehler beim RC-Kernel halten die stabilen Versionen nicht auf.
 
 Alternativ lokal bauen – `fedora-shim-grub` zuerst, damit beim Entfernen des Arch-Kernels schon
 der Fedora-Bootloader bereitsteht:
@@ -36,6 +42,7 @@ der Fedora-Bootloader bereitsteht:
 ```bash
 cd fedora-shim-grub && makepkg -si    # braucht rpm-tools
 cd ../linux-fedora && makepkg -si
+cd ../linux-fedora-rc && makepkg -si  # optional, braucht zusätzlich sbsigntools
 ```
 
 `FEDORA_SB_REPO` und `FEDORA_MIRROR` überschreiben Versions-Repo und Mirror.
@@ -67,13 +74,25 @@ Für EAC Linux v2 bleiben nur der Fedora-GRUB und der Fedora-Kernel installiert:
   `linux-rt`, `linux-rt-lts`), `fedora-shim-grub` ersetzt `grub`, `refind` und `limine`. pacman fragt
   beim Installieren, ob sie entfernt werden sollen. Pakete, die vom Arch-Kernel abhängen (z.B. `nvidia`),
   müssen mit entfernt werden.
-* Das GRUB-Menü enthält nur den Fedora-Kernel (dazu Windows, die UEFI-Einstellungen und eigene
-  Einträge).
+* Das GRUB-Menü enthält nur die Fedora-Kernel (`linux-fedora`, optional `linux-fedora-rc`; dazu
+  Windows, die UEFI-Einstellungen und eigene Einträge).
 * Steht in der UEFI-Startreihenfolge noch ein anderer Linux-Bootloader (z.B. Arch-GRUB) vorne, setzt
-  `fedora-sb-sync` den Fedora-shim davor, sobald nur noch `linux-fedora` installiert ist. Sonst würde
+  `fedora-sb-sync` den Fedora-shim davor, sobald nur noch Fedora-Kernel installiert sind. Sonst würde
   der alte Bootloader einen gelöschten Kernel suchen.
 * Was pacman nicht entfernt, also alte Bootloader auf der ESP (z.B. `EFI/GRUB`), deren UEFI-Einträge
   und AUR-Kernel, zeigt `sudo fedora-sb-check` jeweils mit dem Befehl zum Entfernen.
+
+## RC-Kernel (`linux-fedora-rc`)
+
+* Unveränderter Rawhide-Kernel von Fedora, z.B. `7.4.0-0.rc4….fc46`. Beim Bauen wird neben der
+  RPM-Signatur auch geprüft, dass `vmlinuz` vom „Fedora Secure Boot Signer“ signiert ist – sonst
+  würde shim ihn abweisen.
+* Läuft neben `linux-fedora`: eigene Dateien `/boot/vmlinuz-linux-fedora-rc` und
+  `/boot/initramfs-linux-fedora-rc.img`, eigener GRUB-Eintrag
+  „… - Fedora-RC-Kernel (Secure Boot / EAC)“ (`--id fedora-sb-rc`) direkt unter dem stabilen.
+* Standard bleibt der stabile Kernel. Den RC-Kernel als Standard: `GRUB_DEFAULT=fedora-sb-rc` in
+  `/etc/default/grub`, danach `sudo fedora-sb-sync`.
+* Rawhide-Kernel sind Vorabversionen; `linux-fedora` als Rückfallebene installiert lassen.
 
 ## Einstellungen aus dem ursprünglichen GRUB
 
@@ -105,7 +124,7 @@ Unter Secure Boot lädt der Fedora-GRUB nur seine eingebauten Module.
 * Es laden nur Fedora-signierte Module; DKMS-/Out-of-tree-Module funktionieren nicht. Für den
   Fedora-Kernel werden bewusst keine Header installiert, damit DKMS dort nichts baut.
 * Hibernate ist durch Lockdown gesperrt, Suspend funktioniert.
-* mkinitcpio-Post-Hooks (z.B. sbctl) sind für `linux-fedora` abgeschaltet (`--nopost` im Preset),
+* mkinitcpio-Post-Hooks (z.B. sbctl) sind für `linux-fedora` und `linux-fedora-rc` abgeschaltet (`--nopost` im Preset),
   damit der Fedora-Kernel nicht neu signiert wird.
 
 ## Grenzen

@@ -4,7 +4,7 @@ post_install() {
     Fedora shim + GRUB liegen jetzt unter ESP/EFI/fedora/ und es gibt einen
     UEFI-Eintrag "Fedora Secure Boot (Arch)". Er startet erst dann als Erstes,
     wenn bisher ein anderer Linux-Bootloader vorne stand und nur noch
-    linux-fedora installiert ist.
+    Fedora-Kernel (linux-fedora, linux-fedora-rc) installiert sind.
     Für EAC sollen nur Fedora-GRUB und Fedora-Kernel übrig bleiben: alte
     Kernel, Bootloader auf der ESP und UEFI-Einträge zeigt fedora-sb-check.
 

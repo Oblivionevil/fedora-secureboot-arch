@@ -27,7 +27,9 @@ MARKER=$DIR/.managed-by-fedora-sb-arch
 LOADER_RE='\\EFI\\fedora\\shimx64\.efi'
 # Andere Linux-Bootloader (Arch-GRUB, systemd-boot, rEFInd, Limine, UKIs) – auch in fedora-sb-check
 FOREIGN_RE='[\\/]EFI[\\/](limine|linux)[\\/]|[\\/](grub|shim|systemd-boot|refind|limine)[^\\/]*\.efi'
-FEDORA_KERNEL=/boot/vmlinuz-linux-fedora
+# Fedora-Kernel-Pakete (pkgbase) in Menü-Reihenfolge: stabil zuerst, dann Rawhide/RC.
+# mkinitcpio legt sie als /boot/vmlinuz-<pkgbase> und /boot/initramfs-<pkgbase>.img ab.
+FEDORA_PKGBASES=(linux-fedora linux-fedora-rc)
 GRUB_DEFAULTS=/etc/default/grub
 GRUB_CUSTOM_DIR=/etc/grub.d
 
@@ -65,6 +67,23 @@ load_grub_defaults() {
 load_grub_defaults
 
 msg() { echo "fedora-sb-sync: $*"; }
+
+is_fedora_pkgbase() {
+  local p
+  for p in "${FEDORA_PKGBASES[@]}"; do
+    [[ $1 == "$p" ]] && return 0
+  done
+  return 1
+}
+
+# Fedora-Kernel, deren vmlinuz in /boot liegt (pkgbase, je Zeile einer)
+installed_fedora_kernels() {
+  local p
+  for p in "${FEDORA_PKGBASES[@]}"; do
+    [[ -f /boot/vmlinuz-$p ]] && echo "$p"
+  done
+  return 0
+}
 warn() { echo "fedora-sb-sync: WARNUNG: $*" >&2; }
 die() { echo "fedora-sb-sync: FEHLER: $*" >&2; exit 1; }
 
@@ -303,13 +322,19 @@ fi
 EOF
 }
 
-# 10_linux: Eintrag für den Fedora-Kernel; $1 = normal | recovery, $2 = Einrückung
+# 10_linux: Eintrag für einen Fedora-Kernel; $1 = pkgbase, $2 = normal | recovery,
+# $3 = Einrückung. IDs: fedora-sb / fedora-sb-rc (+ -recovery), nutzbar in GRUB_DEFAULT.
 cfg_linux_entry() {
-  local mode=$1 i=${2:-} title id
-  if [[ $mode == recovery ]]; then
-    title="$OS - Fedora-Kernel (Wiederherstellung)" id=fedora-sb-recovery
+  local pb=$1 mode=$2 i=${3:-} title id name kernel=/boot/vmlinuz-$1
+  if [[ $pb == linux-fedora-rc ]]; then
+    name=Fedora-RC-Kernel id=fedora-sb-rc
   else
-    title="$OS - Fedora-Kernel (Secure Boot / EAC)" id=fedora-sb
+    name=Fedora-Kernel id=fedora-sb
+  fi
+  if [[ $mode == recovery ]]; then
+    title="$OS - $name (Wiederherstellung)" id+=-recovery
+  else
+    title="$OS - $name (Secure Boot / EAC)"
   fi
   echo "${i}menuentry '${title//\'/\'\\\'\'}' $CLASSES --id $id {"
   if [[ $GRUB_SAVEDEFAULT == true ]]; then
@@ -321,10 +346,10 @@ cfg_linux_entry() {
     *) printf '%s    load_video\n%s    set gfxpayload=%s\n' "$i" "$i" "$GRUB_GFXPAYLOAD_LINUX" ;;
   esac
   echo "$i    insmod gzio"
-  access_fs "$FEDORA_KERNEL" "$i    "
-  echo "$i    echo 'Lade Fedora-Kernel ...'"
-  echo "$i    linux $(grub_path "$FEDORA_KERNEL") $(linux_cmdline "$mode")"
-  echo "$i    $(initrd_line /boot/initramfs-linux-fedora.img)"
+  access_fs "$kernel" "$i    "
+  echo "$i    echo 'Lade $name ...'"
+  echo "$i    linux $(grub_path "$kernel") $(linux_cmdline "$mode")"
+  echo "$i    $(initrd_line "/boot/initramfs-$pb.img")"
   echo "$i}"
 }
 
@@ -375,53 +400,63 @@ EOF
 }
 
 generate_cfg() {
+  local kernels pb
   cfg_header
-  if [[ -f $FEDORA_KERNEL ]]; then
-    cfg_linux_entry normal
+  mapfile -t kernels < <(installed_fedora_kernels)
+  if (( ${#kernels[@]} )); then
+    for pb in "${kernels[@]}"; do
+      cfg_linux_entry "$pb" normal
+    done
     if [[ $GRUB_DISABLE_RECOVERY != true ]]; then
       if [[ $GRUB_DISABLE_SUBMENU == y || $GRUB_DISABLE_SUBMENU == true ]]; then
-        cfg_linux_entry recovery
+        for pb in "${kernels[@]}"; do
+          cfg_linux_entry "$pb" recovery
+        done
       else
         echo "submenu 'Erweiterte Optionen für ${OS//\'/\'\\\'\'}' --id fedora-sb-advanced {"
-        cfg_linux_entry recovery "    "
+        for pb in "${kernels[@]}"; do
+          cfg_linux_entry "$pb" recovery "    "
+        done
         echo "}"
       fi
     fi
     echo
   else
-    warn "$FEDORA_KERNEL fehlt – ist linux-fedora installiert?"
+    warn "kein Fedora-Kernel in /boot (vmlinuz-linux-fedora, vmlinuz-linux-fedora-rc) – ist linux-fedora installiert?"
   fi
   cfg_other_entries
   cfg_custom
 }
 
-# Der Kernel in /boot muss byte-identisch mit dem von Fedora signierten sein
+# Die Kernel in /boot müssen byte-identisch mit den von Fedora signierten sein
 verify_kernel() {
-  local orig
-  [[ -f $FEDORA_KERNEL ]] || return 0
-  for orig in /usr/lib/modules/*/vmlinuz; do
-    [[ -r ${orig%/vmlinuz}/pkgbase && $(<"${orig%/vmlinuz}/pkgbase") == linux-fedora ]] || continue
-    cmp -s "$orig" "$FEDORA_KERNEL" && return 0
+  local pb orig same
+  for pb in $(installed_fedora_kernels); do
+    same=""
+    for orig in /usr/lib/modules/*/vmlinuz; do
+      [[ -r ${orig%/vmlinuz}/pkgbase && $(<"${orig%/vmlinuz}/pkgbase") == "$pb" ]] || continue
+      cmp -s "$orig" "/boot/vmlinuz-$pb" && { same=1; break; }
+    done
+    [[ -n $same ]] || warn "/boot/vmlinuz-$pb weicht vom Fedora-Original ab (neu signiert?) – sudo mkinitcpio -p $pb"
   done
-  warn "$FEDORA_KERNEL weicht vom Fedora-Original ab (neu signiert?) – sudo mkinitcpio -p linux-fedora"
 }
 
-# pkgbase aller installierten Kernel außer linux-fedora (z.B. AUR-Kernel)
+# pkgbase aller installierten Kernel außer den Fedora-Kerneln (z.B. AUR-Kernel)
 other_kernels() {
   local d
   for d in /usr/lib/modules/*/; do
     [[ -f ${d}vmlinuz ]] || continue
-    [[ -r ${d}pkgbase && $(<"${d}pkgbase") == linux-fedora ]] && continue
+    [[ -r ${d}pkgbase ]] && is_fedora_pkgbase "$(<"${d}pkgbase")" && continue
     if [[ -r ${d}pkgbase ]]; then cat "${d}pkgbase"; else basename "$d"; fi
   done
   return 0
 }
 
-# Für EAC Linux v2 soll nur der Fedora-Kernel installiert sein
+# Für EAC Linux v2 sollen nur Fedora-Kernel installiert sein
 warn_other_kernels() {
   local k
   for k in $(other_kernels); do
-    warn "weiterer Kernel installiert: $k – für EAC nur linux-fedora behalten (sudo pacman -Rns $k)"
+    warn "weiterer Kernel installiert: $k – für EAC nur linux-fedora/linux-fedora-rc behalten (sudo pacman -Rns $k)"
   done
 }
 
@@ -463,7 +498,7 @@ bootorder_first() {
 # Windows oder eine selbst gewählte Reihenfolge bleiben unangetastet.
 takeover_bootorder() {
   local first
-  [[ -f $FEDORA_KERNEL && -z $(other_kernels) ]] || return 0
+  [[ -n $(installed_fedora_kernels) && -z $(other_kernels) ]] || return 0
   first=$(efibootmgr | sed -n 's/^BootOrder: //p' | cut -d, -f1)
   [[ -n $first ]] || return 0
   efibootmgr | grep -iE "^Boot$first" | grep -viE "$LOADER_RE" | grep -qiE "$FOREIGN_RE" || return 0

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Ermittelt die aktuellen *stabilen* Fedora-Pakete (Kernel, shim, GRUB) und
-# schreibt sie als kernel.env und bootloader.env nach OUTDIR.
+# schreibt sie als kernel.env und bootloader.env nach OUTDIR. Dazu kommt der
+# neueste Rawhide-Kernel (Release Candidates) als kernel-rc.env.
 #
 #   ci/update-versions.sh OUTDIR [PREVDIR]
 #
@@ -8,6 +9,8 @@
 # fortlaufende SERIAL für das Bootloader-Paket weitergezählt.
 # Es wird nur ein Fedora-Release verwendet, dessen RPM-Schlüssel in keys/
 # hinterlegt ist – ein neues Release erfordert also einen geprüften Commit.
+# Für Rawhide gilt dasselbe mit keys/rawhide/: wechselt Rawhide auf das nächste
+# Release (.fcNN), bleibt kernel-rc.env stehen, bis dessen Schlüssel hinterlegt ist.
 set -euo pipefail
 
 MIRROR=${FEDORA_MIRROR:-https://dl.fedoraproject.org/pub/fedora/linux}
@@ -98,3 +101,41 @@ fi
 printf '%s\nSERIAL=%s\n' "$boot_body" "$serial" >"$OUT/bootloader.env"
 
 echo "Fedora $release: kernel $kvr, shim $svr, grub2 $gvr (serial $serial)"
+
+# --- RC-Kernel (Rawhide) ----------------------------------------------------
+# Ein Fehler hier blockiert die stabilen Versionen nicht: kernel-rc.env wird dann
+# nicht geschrieben und der Workflow lässt den Branch versions-kernel-rc unverändert.
+rc_kernel() {
+    # latest() liest dirs – hier nur das Rawhide-Repository
+    local dirs=("development/rawhide/Everything/x86_64/os/Packages")
+    local rvr rdir rfiles p rver rrel rfc
+    rvr="" rdir=""
+    read -r rvr rdir < <(latest kernel-core k) || true
+    [[ -n $rvr && -n $rdir ]] || { echo "kernel-core nicht in Rawhide gefunden"; return 1; }
+    rfiles=$(listing "$rdir") || { echo "Verzeichnisliste $rdir nicht lesbar"; return 1; }
+    for p in modules-core modules modules-extra; do
+        grep -qxF "kernel-$p-$rvr.x86_64.rpm" <<<"$rfiles" || { echo "kernel-$p-$rvr fehlt in $rdir"; return 1; }
+    done
+    rver=${rvr%-*}
+    rrel=${rvr#*-}
+    [[ $rver =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unerwartete Kernel-Version $rver"; return 1; }
+    [[ $rrel =~ ^[0-9][0-9A-Za-z._]*\.fc([0-9]+)$ ]] || { echo "unerwartetes Kernel-Release $rrel"; return 1; }
+    rfc=${BASH_REMATCH[1]}
+    [[ -f $KEYDIR/rawhide/RPM-GPG-KEY-fedora-$rfc-primary ]] \
+        || { echo "kein Rawhide-Schlüssel für Fedora $rfc in keys/rawhide/ – kernel-rc bleibt unverändert"; return 1; }
+
+    cat >"$OUT/kernel-rc.env" <<EOF2
+FEDORA_RELEASE=$rfc
+KERNEL_VERSION=$rver
+KERNEL_RELEASE=$rrel
+KERNEL_PATH=$rdir
+EOF2
+    echo "Fedora Rawhide ($rfc): kernel $rvr"
+}
+
+if ! msg=$(rc_kernel); then
+    echo "update-versions: WARNUNG (RC-Kernel): $msg" >&2
+    rm -f "$OUT/kernel-rc.env"
+else
+    echo "$msg"
+fi
